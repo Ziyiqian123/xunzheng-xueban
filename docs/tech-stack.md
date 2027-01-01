@@ -17,26 +17,32 @@
 | 语言 | JavaScript（ES2022，ESM） | 不启 TypeScript | 团队 3 人、模块边界靠 `core/` 纯函数与单测兜底，TS 的配置与类型成本超过收益（见 Q-T02） |
 | 视图框架 | Vue 3（Composition API）+ 单文件组件 | 3.5.x | 中文资料多、模板直观；视图只读 `session`、发 `action`，不写业务规则 |
 | 构建工具 | Vite | 6.x（Node 20 LTS） | 开发热更新快；`build` 出静态站，`build:offline` 出单文件 |
-| 状态管理 | 自写 `store/session.js`（约 150 行） | 不引 Pinia / Vuex | 状态只有一份 `session`，读写 `localStorage`，引状态库是额外一层 |
+| 状态管理 | 自写 `store/session.js`（约 150 行） | 不引 Pinia / Vuex | 状态只有一份 `session`，读写 `localStorage`；存储不可用时降级内存会话并提示导出 JSON |
 | 路由 | 不用路由库 | 由 `stateMachine` 的 `state` 驱动视图 | 线性流程，省去路由与状态不同步的问题 |
 | 样式 | 原生 CSS + CSS 变量 | 一套主题变量 | 不引 UI 组件库；投影字号、对比度、打印样式自己定 |
 | 图标 | 内联 SVG | 手写少量 | 不引图标库，离线包更小、无许可问题 |
 | 同构核心 | `core/`（ESM 纯函数） | 无 DOM、无 IO、无框架 | 浏览器经 Vite 打包，Node 服务端直接 `import`，保证在线离线同一套规则 |
-| 服务端 | Node 20 LTS + Fastify | 4.x / 5.x | 无状态 API，只做 4 个接口；Fastify 自带 schema 校验与钩子，够轻 |
+| 服务端 | Node 20 LTS + Fastify | **5.x**（锁定主版本） | API 不保存学习会话，只做 4 个接口；Fastify 自带 schema 校验与钩子，够轻 |
 | 模型调用 | 国产白名单模型（OpenAI 兼容接口） | `fetch` + AbortSignal 超时 | 不引各家 SDK，换厂商只改 `LLM_BASE_URL` / `LLM_MODEL`；服务端托管密钥 |
 | 数据 | 静态 JSON 课程包 | 构建时打包 | 34 题 + 10 张卡 + 切片，总量 < 1 MB；不引数据库 |
-| 事件存储 | JSONL 追加文件 | `data/events-YYYYMMDD.jsonl` | 20 人规模足够，免运维；按天切分、保留 30 天 |
-| 限流与配额 | 进程内计数 | 每 IP 窗口 + 全局日配额 | 单实例够用；超限返回 429 并让前端降级 |
-| 数据校验 | Node 脚本 `scripts/validate-pack.mjs` | 零依赖 | 10 条规则（架构 §7.10）作为构建前置，不通过即非 0 退出 |
-| 离线打包 | `scripts/build-offline.mjs` | 自写内联脚本 | 把 JS / CSS / JSON 内联为一个 HTML；不引插件，行为透明 |
-| 单元测试 | Vitest | 3.x | `core/` 全部纯函数 + `server/` 用假模型测 teach 流程 |
-| 冒烟 | 手动清单（10 项） | 不引 Playwright | 三人时间有限，优先把单测和离线冒烟清单做扎实（见 Q-T07） |
+| 事件存储 | JSONL 追加文件 | `data/events-YYYYMMDD.jsonl` | 单进程串行写入队列；每条 ≤ 4 KB；磁盘满或无权限时保留前端本地事件；按天切分、保留 30 天 |
+| 限流与配额 | 进程内限流计数 + 文件持久化日配额 | 匿名 `sessionId` 窗口 + 宽松 IP 防滥用上限 + 全局并发与日配额 | 按 `/api/teach` 的 `sessionId` 限流；讲解成功结果按节点缓存 10 分钟（P0）；日配额重启不清零，并发超限立即返回预审卡（架构 §8.6） |
+| 数据校验 | Node 脚本 `scripts/validate-pack.mjs` | 零依赖；`--stage=p0` / `--stage=full` | 10 条规则（架构 §7.10）作为构建前置；P0 只校验第 2 章，默认 full；不通过即非 0 退出 |
+| 离线打包 | `scripts/build-offline.mjs` | 自写内联脚本；IIFE 经典脚本 | 将 JS 打包为 IIFE，以普通内联 `<script>`（非 `type="module"`）连同 CSS / JSON 写入单个 HTML，支持 `file://` 双击；不引插件 |
+| 单元测试 | Vitest | 3.x | `core/tests/` 测全部纯函数；`app/tests/` 测前端存储与交互；`server/tests/` 用假模型测 teach 流程 |
+| 冒烟 | 手动清单（10 项 + 存储降级 1 项） | 不引 Playwright | 必须断网直接双击离线 HTML，通过 `file://` 测试，不能只在 `localhost` 上测（见 Q-T07） |
 | 部署（在线） | 静态托管 + 国内云主机 API | 前端 `dist/`，后端 Node 直跑或 Docker | 校内外网与机房访问稳定；GitHub Pages 仅作静态站备选，不含 API |
-| 部署（离线） | 单文件 HTML | `dist-offline/xunzheng-xueban.html` | 断网、U 盘双击即用；答辩与断网教室兜底 |
+| 部署（离线） | 单文件 HTML | `dist-offline/xunzheng-xueban.html` | 断网、U 盘双击即用；本地存储不可用时使用内存会话；答辩与断网教室兜底 |
 | 代码规范 | ESLint + Prettier（可选） | 默认配置 | 三人协作统一风格，时间紧可只留 Prettier |
 | 版本管理 | Git + GitHub | 本仓库 | 分支 `main` + 功能分支，改动走 PR（见协作计划） |
 
 **明确不引入**：数据库、账号系统、Redis / 消息队列、UI 组件库、路由库、状态管理库、图表库（报告条形图用 CSS 即可）、各厂商模型 SDK、TypeScript。
+
+**构建与部署补充**
+
+- 源码使用 ESM 不影响离线产物；离线构建必须生成 IIFE，并将脚本、CSS 和数据全部内联。浏览器在 `file://` 下可能因跨域限制拒绝加载模块脚本。
+- 反向代理部署时，Fastify `trustProxy` 只信任 `TRUST_PROXY` 指定的代理 IP / CIDR；默认不信任转发头。
+- API Key、教师口令等私密配置只能放服务端环境变量，禁止使用 `VITE_` 前缀。每次构建后由 `scripts/check-build-secrets.mjs` 扫描 `dist/` 与离线 HTML，发现密钥即阻断发布。
 
 ## 3. 备选方案
 
@@ -46,7 +52,7 @@
 - 代价：schema 校验、CORS、限流都要自己写；
 - 适用：距中期不足两周或部署环境装不了依赖时。接口契约（架构 §8）不变，可随时切换。
 
-**前端退回零构建**：纯 HTML + CSS + 原生 ES Modules，不装构建链；但 `/api/*` 与离线单文件仍要脚本处理，**不推荐**，仅在 Vite 完全跑不起来时考虑。
+**前端退回零构建**：纯 HTML + CSS + 原生 ES Modules，不装构建链；但 `/api/*` 与离线单文件仍要脚本处理，离线产物仍须打包为 IIFE 经典脚本，**不推荐**，仅在 Vite 完全跑不起来时考虑。
 
 ## 4. 开发期工具与合规
 
@@ -61,8 +67,8 @@
 |---|---|---|---|
 | Q-T01 | 前端同学是否接受 Vue 3 + Vite 的构建链？ | 接受则按第 2 节；不接受按第 3 节退回零构建 | 待评审 |
 | Q-T02 | 是否启用 TypeScript？ | 不用，保持 JS，边界靠 `core/` 单测与 `validate-pack` | 待评审 |
-| Q-T03 | 服务端用 Fastify 还是原生 `http`？ | Fastify；装不了依赖时退回原生（第 3 节） | 待评审 |
+| Q-T03 | 服务端用 Fastify 还是原生 `http`？ | Fastify 5.x；装不了依赖时退回原生（第 3 节） | 待评审 |
 | Q-T04 | 在线模式首选哪家国产模型（DeepSeek / 通义千问 / 智谱 GLM）？ | DeepSeek（结构化 JSON 稳定、价格低），环境变量可换 | 待评审 |
 | Q-T05 | 在线部署放校内静态托管 + 国内云主机，还是 GitHub Pages + 云 API？ | 校内优先，GitHub Pages 备选 | 待评审 |
 | Q-T06 | 离线包自写内联脚本还是引 `vite-plugin-singlefile`？ | 自写 `build-offline.mjs`，不引插件 | 待评审 |
-| Q-T07 | 是否补一条 Playwright 端到端冒烟？ | P1 视时间补；先保证 10 项手动冒烟清单与单测 | 待评审 |
+| Q-T07 | 是否补一条 Playwright 端到端冒烟？ | P1 视时间补；先保证 10 项 `file://` 手动冒烟、1 项存储降级检查与单测 | 待评审 |

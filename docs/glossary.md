@@ -10,7 +10,8 @@
 | 知识点节点 | knowledge node | 教材一节对应的学习单元，如 `KP-202`；含标题、章节、前置依赖、切片、挂接的取证题 |
 | 前置依赖 | prerequisite | 学习该节点前需先完成的节点；全部节点构成有向无环图（DAG） |
 | 诊断题 | diagnostic item | 每章 3 道小题，用于估算各节点初始掌握度与误区标签；含“不确定 / 不会”选项 |
-| 掌握度 | mastery | 诊断与检查题给出的节点掌握程度，决定路径中是否折叠该节点 |
+| 掌握度 | mastery | 0–1 的节点掌握程度。初始值为覆盖该节点的诊断题得分平均值；未覆盖节点默认 0.5 并标记待确认。检查题与取证题首次作答后按旧值与本次得分的平均值更新；≥ 0.8 为已掌握，决定路径是否折叠，见 [架构设计](architecture.md) §6.5 |
+| 快速回顾/可跳过 | collapsed node | 已掌握节点的默认折叠状态，无论该节点是否为前置或挂有取证题；可跳过详细讲解或手动展开，挂接取证题仍须完成 |
 | 误区标签 | misconception tag | `M-01`～`M-06`，描述一类典型错误认识（如混淆“无法判断”与“不支持”），挂在诊断题、检查题、取证题上 |
 | 单步教学 | step teaching | 每个节点的教学微循环：预测 → 讲解 → 检查 |
 | 三拍 | predict / explain / check | 预测题（不评分，激活直觉）→ 讲解（逐条标注引用）→ 检查题（1 道，答错记标签并给定向提示） |
@@ -18,14 +19,15 @@
 | 论断 | claim | 讲解或取证题中需要被核对的那句话，可含一个或多个可核查信息点（数字、结论、出处） |
 | 教材切片 | chunk | 从教材摘录的 1–2 句原文（≤120 字），有唯一 `chunkId`、章节与页码 |
 | 引用句 | quote | 讲解或预审卡中摘录的原文，10–60 字；展示前必须通过校验 |
-| 原文存在性校验 | quote verification | 用 `chunkId` 锚定切片、归一化后判断 `quote` 是否为原文连续子串的确定性校验；通过为 `verified`，未通过为 `unverified` |
-| 已核验 / 标灰 | verified / unverified | 界面标签：通过校验标绿“已核验教材原文”；未通过标灰“AI 补充，教材未提及”，且不进入复习与报告依据 |
+| 原文存在性校验 | quote verification | 用 `chunkId` 锚定切片、归一化后判断 `quote` 是否为原文连续子串的确定性校验；只证明摘录存在，不证明结论成立。归一化保留数字中的小数点、连字符、斜杠及负号，不转换简繁字 |
+| 一致性检查 | consistency check | 原文存在性通过后，检查结论中的阿拉伯数字是否出现在所引切片，以及结论是否包含预审卡配置的已知冲突表述；发布前和试用期间另做人工审核 |
+| 引用原文存在 / 切换预审内容 | verified / unverified | 界面标签：通过校验标绿“引用原文存在”；任一模型条目未通过时，整张切换为预审讲解卡并提示“未通过引用校验，已切换预审内容”；失败的模型内容不展示、不缓存，也不进入复习与报告依据 |
 | 取证题 | forensics question | 一条带引文的大模型论断 + 3–5 条证据，学生检索、选证、判断；分主线（6 题）与加练（12 题） |
 | 引文 | citation | 取证题中标注的文献信息：作者、年份、标题、期刊或会议、位置 |
 | 证据 | evidence | 取题库中的一条材料，分两类：原文摘录卡（`excerpt`）与模拟检索卡（`catalog_search`） |
 | 关键证据 | key evidence | 能直接支撑正确判断的证据，记在 `keyEvidenceIds`，每题 K≥1 |
 | 干扰项 | distractor | 看似相关但不足以支撑判断的证据，记在 `distractorIds`，每题 D≥1 |
-| 模拟检索目录 | mock catalog search | 教学用模拟检索卡，标题固定为“教学模拟检索目录（非真实数据库）”，返回 `0 条匹配记录`；用于编造文献题，不冒充真实数据库 |
+| 模拟检索目录 | mock catalog search | 教学用模拟检索卡，标题统一为“教学模拟检索目录（非真实数据库）”。编造文献题返回 0 条记录；其他题型可返回 ≥ 1 条匹配文献记录，避免仅凭卡片出现判断题型；不冒充真实数据库 |
 | 支持 / 不支持 / 无法判断 | supported / unsupported / insufficient | 三选一判定：证据与论断一致 / 不一致或引文不存在 / 证据相关但不足以得出结论 |
 | 编造文献 | fabricated_source | 文献本身不存在，但格式规范、作者期刊齐全 → 应判“不支持” |
 | 张冠李戴 | misattributed_claim | 文献存在，但论断把别人的观点或原意安到它头上，或曲解原意 → “不支持” |
@@ -36,29 +38,30 @@
 | 证据链回放 | evidence replay | 反馈中逐条展示关键证据与干扰项的出处、选中 / 漏选 / 误选标记 |
 | 防全选惩罚 | all-selected penalty | 把本题全部证据都选入时，证据分直接记 0 |
 | 判断错截断 | verdict-wrong cap | 判断错时，证据分最高只计 30 |
-| 误区巩固复习 | review | 汇总未掌握节点与触发的误区标签，推送 2–4 道加练题与错题回放 |
+| 误区巩固复习 | review | 汇总未掌握节点与触发的误区标签；P0 回放本次答错的诊断题、检查题和取证题（最多 4 条）并展示误区卡；P1 另推送 2–4 道加练题 |
 | 个人学习报告 | learning report | 学习结束后的个人汇总：用时、完成度、分类型答对数、误区标签、错题回看，可打印 / 存 PDF |
 | 小样本规则 | small-n rule | 样本数 `n<5` 时只显示“答对 x / n 题”，不出百分比 |
 | 平行前后测 | pre / post test | 实验前后各 8 题、同 `pairId` 同类型的平行测验，只做三选一，用于观察学习效果 |
-| 教师看板 | teacher dashboard | 匿名汇总完成率、用时、误区、各题失分、来源校验拦截；需口令，`n<5` 不出百分比 |
+| 教师看板 | teacher dashboard | 匿名汇总完成率、用时、高频误区、各题失分、来源校验拦截；需通过 `X-Teacher-Code` 请求头提供口令，`n<5` 不出百分比 |
 
 ## 2. 系统与数据
 
 | 术语 | 英文 / 缩写 | 含义 |
 |---|---|---|
-| 课程包 | course pack | `course-pack/ai-literacy-2027/` 下 7 个 JSON 文件：`manifest`、`chunks`、`graph`、`diagnostic`、`teach-cards`、`forensics`、`prepost` |
+| 课程包 | course pack | `course-pack/ai-literacy-2027/` 下的 JSON 文件；完整版 7 个：`manifest`、`chunks`、`graph`、`diagnostic`、`teach-cards`、`forensics`、`prepost`；P0 可省略 `prepost`，为 6 个 |
 | 课程包版本 | `packVersion` | 语义化版本号；与会话中记录的不一致时提示重新开始 |
-| 会话 | session | 一次学习过程的状态对象，存浏览器 `localStorage`（`xz.session.v1`），服务端不保存 |
-| 匿名会话 ID | `sessionId` | 随机 UUID，仅用于事件去重与限流，不含任何个人信息 |
+| 会话 | session | 一次学习过程的状态对象，存浏览器 `localStorage`（`xz.session.v1`），服务端不保存；存储不可用时仅存当前页面内存，并提示关闭前导出 JSON |
+| 匿名会话 ID | `sessionId` | 随机 UUID v4，`/api/teach` 与事件上报的必填字段，仅用于事件去重与按会话限流，不含任何个人信息 |
+| 节点讲解缓存 | teaching cache | P0 默认功能，服务端按节点及相关版本缓存全部校验通过的标准讲解 10 分钟；个性化在浏览器本地完成 |
 | 状态机 | `stateMachine.js` | 纯函数 `transition(session, action)`，所有流程门禁在此判定；非法动作返回错误且不改状态 |
 | `core/` | — | 同构纯函数目录：状态机、规划、评分、反馈、校验、报告；浏览器与服务端共用 |
 | 讲解提供者 | `TeacherProvider` | 在线 / 离线的唯一切换点：`remote` 调 `/api/teach`，`preset` 用预审卡 |
 | 降级 | fallback | 在线讲解失败、超限或离线时切到预审卡，并记录 `fallbackReason` 与 `teach_fallback` 事件 |
 | 事件 | event | 匿名学习行为记录，白名单字段，JSONL 追加；禁止姓名、学号、自由文本、IP 原文 |
-| 来源校验拦截率 | verification pass rate | 在线讲解中 `verified / total` 的比例，看板与评测报告指标 |
-| 离线单文件 | offline bundle | `build:offline` 产出的单个 HTML，内联 JS / CSS / 数据，断网双击即用 |
-| 机房一键清空 | reset | 清除全部 `xz.*` 本地存储并生成新匿名会话，适配公共机房轮用 |
-| 构建前校验 | `validate-pack.mjs` | 10 条课程包规则，任一不通过即非 0 退出并阻断构建 |
+| 来源校验拦截率 | verification interception rate | 在线讲解中模型 `unverified / total` 的比例；`verified / total` 称为引用校验通过率。两者均为看板与评测报告指标 |
+| 离线单文件 | offline bundle | `build:offline` 产出的单个 HTML，内联 IIFE 经典脚本、CSS 与数据，断网双击以 `file://` 打开即用 |
+| 机房一键清空 | reset | 清除全部 `xz.*` 本地存储及内存会话并生成新匿名会话，适配公共机房轮用 |
+| 构建前校验 | `validate-pack.mjs` | 10 条课程包规则；`--stage=p0` 仅校验第 2 章，`--stage=full`（默认）校验完整课程包，任一不通过即非 0 退出并阻断构建 |
 | 证据分 / 判断分 | evidence score / verdict score | 单题 100 分中的 60 与 40，规则见 [架构设计](architecture.md) 第 9 节 |
 | 证据命中率 | evidence hit rate | 证据分 / 60，用于个人报告与评测 |
 | 薄弱类型 | weak category | 作答数 ≥2 且判断正确率最低的错因类型；并列时取证据命中率更低者 |
