@@ -1,6 +1,6 @@
 # 架构设计
 
-> 版本：v2.1（在 PRD v2.0 评审修订后定稿）｜评审记录：[review-v2.0.md](review-v2.0.md)｜状态：待评审
+> 版本：v2.1（团队评审版）｜产品需求：[prd.md](prd.md)｜状态：待评审
 
 ## 1. 项目背景与定位
 
@@ -649,8 +649,11 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
 xunzheng-xueban/
 ├─ README.md
 ├─ docs/
+│  ├─ prd.md
 │  ├─ architecture.md
-│  └─ review-v2.0.md
+│  ├─ tech-stack.md
+│  ├─ evaluation.md
+│  └─ glossary.md
 ├─ core/                          # 同构纯函数（无 DOM、无 IO、无框架）
 │  ├─ stateMachine.js
 │  ├─ planner.js
