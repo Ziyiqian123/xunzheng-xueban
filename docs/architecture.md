@@ -106,7 +106,7 @@ v0.1 是“单点静态网页实验”，本版升级为“可核验 AI 辅助�
 | 页面 | `app/src/views/` | 8 个视图与组件；只读 `session`、发 `action`、调 provider | 不写评分/校验逻辑 |
 | 会话存储 | `app/src/store/session.js` | 建会话（随机 `sessionId`）、读写 `localStorage`、存储不可用时降级内存、本地计时、`packVersion` 比对、机房清空 | 无 PII |
 | 讲解提供者 | `app/src/providers/teacher.js` | `remote` / `preset` 选择；超时、异常、离线时切 preset 并记 fallback 事件 | 不改数据 |
-| 事件上报 | `app/src/providers/events.js` | 内存队列、批量上报；失败静默丢弃，不阻塞主流程 | 无自由文本 |
+| 事件上报 | `app/src/providers/events.js` | 内存队列、批量上报；400 丢弃整批，网络错误 / 429 / 503 保留在本地会话并停止自动连续重试，不阻塞主流程 | 无自由文本 |
 | 教学接口 | `server/src/teach.js` | 校验请求与限流 → 查节点讲解缓存 → 取白名单切片 → 组提示词 → 调模型 → schema 校验 → 调 `core/verifier` → 组装 `TeachCard`；失败重试 1 次后返回预审卡 | 不存会话 |
 | 模型封装 | `server/src/llm.js` | OpenAI 兼容 `fetch`、12 秒超时、错误映射 | 不记录密钥 |
 | 事件/看板 | `server/src/events.js`、`dashboard.js` | JSONL 追加、限流、字段白名单；口令校验与聚合（`n<5` 不出百分比） | 不存 IP |
@@ -176,7 +176,7 @@ v0.1 是“单点静态网页实验”，本版升级为“可核验 AI 辅助�
 2. `chunkId` 必须在 `node.chunkIds` 白名单内，否则 `CHUNK_NOT_ALLOWED`。
 3. 归一化后的 `quote` 必须是 `chunk.text` 的连续子串，且汉字数 ≥10，否则 `NOT_IN_CHUNK` / `TOO_SHORT`；缺字段记 `MISSING_FIELDS`。匹配的起点和终点不得截断完整数字（含上述保留的数字符号）；存在多处匹配时，至少一处满足边界要求即可。
 4. **轻量一致性检查**：原文存在性通过后，再检查两项确定性规则：
-   - `claim` 中的每个阿拉伯数字必须完整出现在该条引用对应的 `chunk.text` 中（按同一归一化规则比较完整数字）；
+   - `claim` 中的每个阿拉伯数字 token（按同一归一化规则切分，保留 `.`、`-`、`/` 与负号，如 `1.5`、`-3`、`3/4` 各为一个完整 token）必须完整出现在该条引用对应的 `chunk.text` 的 token 序列中，不能按子串或单个数字字符匹配；
    - `claim` 不得包含该节点预审卡 `teach-cards.json` 中人工配置的 `conflictPhrases`（该节点已知的错误表述，归一化后按连续子串匹配）。
 
    任一项不满足记 `CONSISTENCY_FAILED`。这两项规则只能拦截部分明显冲突，不能证明引用在逻辑上支持结论。
@@ -184,7 +184,7 @@ v0.1 是“单点静态网页实验”，本版升级为“可核验 AI 辅助�
 6. 未通过：服务端丢弃本次模型输出，返回该节点完整预审讲解卡，`source: "preset"`，并提示“未通过引用校验，已切换预审内容”。失败的模型结论和引文不发送到前端、不展示、不缓存、不进入复习与报告依据。
 7. 只有展示给学生且通过校验的条目可进入复习与报告依据；`unverified` 一律不进。`verification.total / passed` 统计最后一次模型尝试的原始结果，预审卡替换不改写这两个计数；未调用模型直接返回预审卡时，两者均为 0。
 8. 不使用 LCS ≥90%、模糊匹配或专有名词 NER——10 字引用差 1 字就可能翻转语义，且模糊规则不确定。
-9. **人工审核边界**：预审讲解卡是权威内容基线，发布前逐条核对结论是否被引用支持（队内交叉复核 + 教师终审）。实时模型讲解在 LLM 门禁测试中逐条人工检查；课堂试用期间，教师每周抽查已缓存的在线讲解，发现错误即清除该缓存并补充 `conflictPhrases` 或改用预审卡。模型讲解与教材冲突时，以教材和预审卡为准。
+9. **人工审核边界**：预审讲解卡是权威内容基线，发布前逐条核对结论是否被引用支持（队内交叉复核 + 教师终审）。实时模型讲解在 LLM 门禁测试中逐条人工检查；课堂试用期间，教师可当堂抽查缓存中的在线讲解，每周再从 LLM 门禁测试留存的脱敏样本中复核。发现错误即清除对应缓存、补充 `conflictPhrases` 或改用预审卡。模型讲解与教材冲突时，以教材和预审卡为准。
 
 **个性化边界**：`/api/teach` 返回与学生无关的节点级标准讲解，请求只含匿名 `sessionId`、课程包与节点标识，不传学生作答、理由或误区标签。个性化由浏览器本地完成：按诊断结果折叠或展开路径；讲解后根据本节点已触发的误区标签，从 `manifest.misconceptionTags` 显示对应 `advice`；复盘时定向推送错题与误区卡。这样同一节点的标准讲解可供全班共享缓存。
 
@@ -358,8 +358,8 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
   "keywordMappings": [
     {
       "diagnosticId": "D2-01",
-      "keywords": ["格式很规范", "看起来很正式"],
-      "misconceptionTag": "M-02"
+      "keywords": ["改模型参数", "重新训练模型"],
+      "misconceptionTag": "M-04"
     }
   ]
 }
@@ -387,6 +387,12 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
           "id": "TC-202-1",
           "claim": "（关键结论，≤80 字）",
           "chunkId": "CK-202-01",
+          "quote": "（教材原文逐字摘录，10–60 字）"
+        },
+        {
+          "id": "TC-202-2",
+          "claim": "（第二条关键结论，≤80 字）",
+          "chunkId": "CK-202-02",
           "quote": "（教材原文逐字摘录，10–60 字）"
         }
       ],
@@ -524,7 +530,11 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
   "finishedAt": null,
   "timing": { "S1_DIAGNOSTIC": 120000, "S2_PATH_PLAN": 10000, "S3_STEP_TEACH": 60000, "S4_FORENSICS": 0, "S5_REVIEW": 0 },
   "diagnostic": {
-    "answers": [{ "itemId": "D2-01", "choice": 1, "unknown": false, "tag": "M-02" }],
+    "answers": [
+      { "itemId": "D2-01", "choice": 1, "unknown": false, "tag": "M-04" },
+      { "itemId": "D2-02", "choice": 0, "unknown": false, "tag": null },
+      { "itemId": "D2-03", "choice": 0, "unknown": false, "tag": null }
+    ],
     "mastery": { "KP-201": 0, "KP-202": 1, "KP-203": 1, "KP-204": 0.5 },
     "coveredNodeIds": ["KP-201", "KP-202", "KP-203"],
     "localTags": []
@@ -536,7 +546,8 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
     "KP-202": {
       "predictChoice": 0,
       "source": "llm",
-      "verification": { "total": 3, "passed": 2 },
+      "cached": false,
+      "verification": { "total": 3, "passed": 3 },
       "checkAnswer": 1,
       "checkCorrect": true
     }
@@ -555,7 +566,7 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
 
 **存储降级**：初始化及每次读写 `localStorage` 都用 `try/catch` 包裹，初始化时写入并删除一个临时探测键。若 `file://`、隐私模式或浏览器策略导致存储不可用，或运行中出现配额不足（`QuotaExceededError`），当前会话转入内存，学习流程继续。页面顶部显示不阻断操作的常驻提示：“当前浏览器无法保存进度，关闭或刷新页面后进度会丢失，请在关闭前导出 JSON。”并提供“导出 JSON”按钮，用浏览器本地下载当前会话与已生成报告，不发起网络请求。在线与离线模式使用同一存储适配层。机房一键清空同时清除内存会话和可访问的 `xz.*` 存储，再生成新匿名会话；无法清除持久存储时提示用户，不静默声称已清除。
 
-**本地计时**：学生开始诊断（进入 `S1_DIAGNOSTIC`）时写 `startedAt`。浏览器在本地按 `S1_DIAGNOSTIC`～`S5_REVIEW` 累计页面可见期间的有效学习时间，使用 `performance.now()` 计算增量。页面隐藏、关闭或离开时暂停；阶段切换、状态变化、`visibilitychange`、`pagehide` 时保存，并每 5 秒保存一次。异常关闭最多丢失约 5 秒。首次进入 `S6_REPORT`（含主动结课）时写 `finishedAt` 并停止计时；再次查看或打印报告不增加用时。在线、离线及内存会话规则相同。
+**本地计时**：学生开始诊断（进入 `S1_DIAGNOSTIC`）时写 `startedAt`。浏览器在本地按 `S1_DIAGNOSTIC`～`S5_REVIEW` 累计页面可见期间的有效学习时间，使用 `performance.now()` 计算本次页面内的增量。页面隐藏、关闭或离开时暂停；阶段切换、状态变化、`visibilitychange`、`pagehide` 时保存，并每 5 秒保存一次。每次保存把增量并入 `timing` 累计值，刷新后从已保存的累计值继续，不重置已计入的时间。异常关闭最多丢失约 5 秒。首次进入 `S6_REPORT`（含主动结课）时写 `finishedAt` 并停止计时；再次查看或打印报告不增加用时。在线、离线及内存会话规则相同。
 
 上报事件信封：`{ v: 1, sessionId, packId, packVersion, type, ts, data }`，只允许以下类型与字段（白名单）：
 
@@ -578,8 +589,8 @@ ID 规则：节点 `KP-<章节号><两位序号>`（如 `KP-202`）；切片 `CK
 | `chapterId`、`mode` | 当前构建包含的章节；`online` / `offline`（离线单文件实际上不上报） |
 | `correct`、`total`、`unknown` | 诊断事件中 `total = 3`，`correct + unknown ≤ 3`；`teach_check`、`review_submit` 的 `correct` 为布尔值；前后测 `total = 8`，`correct ≤ 8` |
 | `tags`、`tag` | `tags` 为不重复的已登记误区标签数组，最多 6 个；`tag` 为已登记标签或 `null` |
-| `source`、`reason` | `llm` / `preset`；`reason` 见 §8.3 的 `fallbackReason` 枚举（不含 `null`） |
-| `verification` | 仅含 `total`、`passed` 两个整数，`0 ≤ passed ≤ total ≤ 4`；`llm` 时 `total` 为 2–4，缓存命中的上报可为 `0`（此时 `passed` 也为 `0`） |
+| `source`、`reason` | `llm` / `preset`；`reason` 取 §8.3 的 `fallbackReason` 枚举或前端离线降级 `OFFLINE`（不含 `null`） |
+| `verification` | 仅含 `total`、`passed` 两个整数，`0 ≤ passed ≤ total ≤ 4`；`source=llm` 且非缓存命中时 `total` 为 2–4；缓存命中的上报固定为 `0/0`；`source=preset` 时可为 `0/0`（未调用模型），或保留最后一次模型尝试的计数 |
 | `errorType`、`verdictChoice` | §9.1 的五种 `errorType`；`supported` / `unsupported` / `insufficient`，且 `errorType` 与对应题目一致 |
 | `verdictCorrect`、`allSelected` | 布尔值 |
 | `k`、`d`、`K`、`D` | `1 ≤ K ≤ 4`、`1 ≤ D ≤ 4`、`3 ≤ K + D ≤ 5`，`K/D` 与题目一致，`0 ≤ k ≤ K`、`0 ≤ d ≤ D` |
@@ -610,7 +621,7 @@ P0 模式下，`manifest.textbook.chapters` 必须包含 `ch2`，可同时列出
 4. `chunks`：`text` ≤120 字、`page` 为正整数、`section` 非空；
 5. `teach-cards`：每节点恰 1 张；`claims` 2–4 条（模型输出同为 2–4 条）；`quote` 10–60 字且经 `core/verifier` 对该节点切片校验通过；`chunkId` 属于该节点白名单；`conflictPhrases` 符合 §7.6；
 6. `diagnostic`：每章 3 题；`answerIndex` 合法；`nodeIds` 非空、属于本章且存在；`keywordMappings` 为数组，引用的 `diagnosticId` 与误区标签存在，`keywords` 符合 §7.5；
-7. `forensics`：主线**每章 3 题：正确引用 1 题 + 本章指定的 2 类错因各 1 题**。第 2 章为正确引用、编造文献、张冠李戴；第 7 章为正确引用、数值误读、证据不足。`p0` 校验第 2 章 3 题；`full` 校验主线共 6 题，以及加练 12 题（正确引用 2、其余每类 2–3）。`errorType` 与 `verdict` 映射正确；每题 3–5 条证据、K≥1、D≥1、`keyEvidenceIds` 与 `distractorIds` 互斥且并集等于证据全集；证据 `id` 全局唯一。模拟检索卡标题合规，`resultCount` 为非负整数：`fabricated_source` 题含 `resultCount === 0` 的关键 `catalog_search` 证据，且该题检索卡全部为零结果；其他类型检索卡 `resultCount > 0`，`results` 数量与其一致且包含与本题引文匹配的记录。每章主线的正确引用题，以及至少 1 道其他非编造文献题，都必须含有结果的检索卡（§7.7）；
+7. `forensics`：主线**每章 3 题：正确引用 1 题 + 本章指定的 2 类错因各 1 题**。第 2 章为正确引用、编造文献、张冠李戴；第 7 章为正确引用、数值误读、证据不足。`p0` 校验第 2 章 3 题；`full` 校验主线共 6 题，以及加练 12 题（正确引用 2、其余四类各 2–3 且合计 12）。`errorType` 与 `verdict` 映射正确；每题 3–5 条证据、K≥1、D≥1、`keyEvidenceIds` 与 `distractorIds` 互斥且并集等于证据全集；证据 `id` 全局唯一。模拟检索卡标题合规，`resultCount` 为非负整数：`fabricated_source` 题含 `resultCount === 0` 的关键 `catalog_search` 证据，且该题检索卡全部为零结果（`results` 省略或为 `[]`）；其他类型检索卡 `resultCount > 0`，`results` 数量等于 `resultCount`，且至少一条的 `authors`、`year`、`title` 均与本题 `citation` 一致。每章主线的正确引用题，以及至少 1 道其他非编造文献题，都必须含有结果的检索卡（§7.7）；
 8. `prepost`：`full` 模式前后测各 8 题；`pairId` 一一配对且同 `errorType`；`answer` 与 `verdict` 一致且与 `errorType` 匹配。`p0` 模式跳过此项；
 9. 当前阶段纳入的全部题目通过校验；无空字段、无 `TODO` / 占位符残留（§7.5～§7.7 明确允许的空数组、`mnemonic` 可空字符串除外）；
 10. 输出统计：校验阶段、题量、引用字数总量、每节点引用条数（超阈值给 warning）。
@@ -667,22 +678,22 @@ P0 模式下，`manifest.textbook.chapters` 必须包含 `ch2`，可同时列出
 - 返回的展示条目 `status` 均为 `verified`，`reason` 为 `null`。模型原始条目的内部失败原因：`NOT_IN_CHUNK` | `CHUNK_NOT_ALLOWED` | `TOO_SHORT` | `MISSING_FIELDS` | `CONSISTENCY_FAILED`；这些条目不出现在响应中。响应 `claims` 固定为 2–4 条。
 - 因引用或一致性校验失败而切换预审卡时，响应为 `source: "preset"`、`fallbackReason: "VERIFICATION_FAILED"` 或 `ZERO_VERIFIED`，`claims` 全部来自预审卡，保留原模型的 `verification` 计数；前端显示“未通过引用校验，已切换预审内容”。
 - 服务端兜底返回时：`source: "preset"`、`model: null`、`cached: false`、`fallbackReason`：`TIMEOUT` | `BAD_OUTPUT` | `ZERO_VERIFIED` | `VERIFICATION_FAILED` | `NO_KEY` | `QUOTA` | `RATE_LIMIT` | `CONCURRENCY` | `UNAVAILABLE`。前端离线降级另用 `OFFLINE`。预审卡内容已通过校验，含 `chunkId/chapter/page`。
-- 缓存命中时 `cached: true`；上报事件时缓存命中的 `teach_view.verification` 记为 `{ "total": 0, "passed": 0 }`，避免重复统计同一次模型调用。
+- 缓存命中时 `cached: true`；响应保留原生成结果的 `verification` 计数，上报事件时缓存命中的 `teach_view.verification` 固定记为 `{ "total": 0, "passed": 0 }`，避免重复统计同一次模型调用。
 
 ### 8.4 `POST /api/events`
 
 请求：`{ "events": [信封 1..20 条] }`；响应：`{ "accepted": 5 }`。逐条按 §7.9 白名单、类型和值域校验，不合法整批 `400 E_BAD_REQUEST`。
 
-- **大小与数量**：每条序列化 JSONL 记录（含末尾换行）的 UTF-8 字节数 **≤ 4096 字节（4 KB）**；请求体 ≤ 96 KB，超限返回 `413`，错误码 `E_BAD_REQUEST`。每个 `sessionId` 在事件 30 天保留期内最多接收 300 条；超过则整批不写入，返回 `429 E_RATE_LIMIT`。服务启动时扫描保留期内的事件文件恢复各会话计数。每日全部事件最多 50,000 条，达到上限同样返回 `429`。
+- **大小与数量**：每条序列化 JSONL 记录（含末尾换行）的 UTF-8 字节数 **≤ 4096 字节（4 KB）**；请求体 ≤ 96 KB，超限返回 `413`，错误码 `E_BAD_REQUEST`。每个 `sessionId` 在事件 30 天保留期内最多接收 300 条；超过则整批不写入，返回 `429 E_RATE_LIMIT`。服务启动时扫描保留期内的事件文件恢复各会话计数与当日事件计数。每日全部事件最多 50,000 条，达到上限同样返回 `429 E_RATE_LIMIT`。
 - **限流**：按 `sessionId` 限制 30 次请求/分钟；同一 IP 另设 600 次请求/分钟的宽松上限，适应机房共享出口。批次中的多个 `sessionId` 分别计数。
-- **串行写入**：追加写入 `EVENT_DIR/events-YYYYMMDD.jsonl`，保留 30 天。单进程使用一个内存串行 Promise 队列，按提交顺序整批写入；会话上限和日上限在队列内再次检查。队列最多 100 个批次，满时返回 `503 E_INTERNAL`。服务仅以单实例运行。
-- **磁盘错误**：写入前记录目标文件长度。若磁盘已满（`ENOSPC`）、无写入权限（`EACCES` / `EPERM`）或发生部分写入，尝试将文件截回写入前长度，不增加会话计数，并返回 `503 E_INTERNAL`（`retryable: true`）。回滚也失败时暂停后续事件写入并记录一次不含事件内容的错误，重启检查文件后恢复。日志只记录错误类型，不记录 IP 或个人信息。前端收到失败后将事件保留在当前本地会话，停止自动连续重试，主流程继续。
+- **串行写入**：追加写入 `EVENT_DIR/events-YYYYMMDD.jsonl`，保留 30 天。单进程使用一个内存串行 Promise 队列，按提交顺序整批写入；会话上限和日上限在队列内再次检查。队列最多 100 个批次，满时返回 `503 E_INTERNAL`（`retryable: true`）。服务仅以单实例运行。
+- **磁盘错误**：写入前记录目标文件长度。若磁盘已满（`ENOSPC`）、无写入权限（`EACCES` / `EPERM`）或发生部分写入，尝试将文件截回写入前长度，不增加会话计数，并返回 `503 E_INTERNAL`（`retryable: true`）。回滚也失败时暂停后续事件写入并记录一次不含事件内容的错误，重启检查文件后恢复。日志只记录错误类型，不记录 IP 或个人信息。前端收到 `400` 时丢弃该批事件；收到网络错误、`429`、`503` 时将事件保留在当前本地会话，停止自动连续重试，主流程继续。
 
 ### 8.5 `GET /api/dashboard?packId=&packVersion=`
 
 请求头必须携带 `X-Teacher-Code: <TEACHER_CODE>`。教师口令只通过请求头传递，前端仅保存在内存中；生产环境必须使用 HTTPS。跨域部署时，CORS 预检须对 `CORS_ORIGINS` 中的来源放行 `X-Teacher-Code`。服务端对收到的口令与配置值分别计算 SHA-256 后做常量时间比较。缺少请求头、口令错误或未配置 `TEACHER_CODE`，均返回 `403 E_FORBIDDEN`；URL 中若出现 `code` 参数，返回 `400 E_BAD_REQUEST`，且不读取该值作为口令。
 
-**防暴力尝试**：同一 IP 在 15 分钟内连续或累计失败 5 次后，锁定 15 分钟；全局 15 分钟内累计失败 30 次时，暂停看板认证 15 分钟，防止更换 IP 猜测口令。锁定期内即使口令正确也返回 `429 E_RATE_LIMIT`，并带 `Retry-After`。计数仅存于服务端内存。
+**防暴力尝试**：同一 IP 在 15 分钟窗口内失败累计达 5 次后，锁定 15 分钟（认证成功不清零窗口计数，窗口到期后重新计数）；全局 15 分钟内累计失败 30 次时，暂停看板认证 15 分钟，防止更换 IP 猜测口令。锁定期内即使口令正确也返回 `429 E_RATE_LIMIT`，并带 `Retry-After`。计数仅存于服务端内存。
 
 响应（示例）：
 
@@ -720,7 +731,7 @@ P0 模式下，`manifest.textbook.chapters` 必须包含 `ch2`，可同时列出
 | 未配置密钥 | — | 直接返回预审卡（`NO_KEY`） |
 
 - 限流计数使用进程内滑动窗口，过期窗口定期清理；IP 仅保留在内存计数器中，不写入事件或日志。匿名 `sessionId` 不是身份凭证，因此同时受宽松的 IP 上限、全局并发和日配额约束。
-- **日配额持久化**：按 `Asia/Shanghai` 自然日计数，保存在 `EVENT_DIR/llm-quota.json`，内容为 `{ "date": "YYYY-MM-DD", "used": 42 }`。每次实际调用模型前先计数，并通过临时文件加原子重命名落盘；重试也计入。缓存命中和合并到同一进行中任务的请求不重复计数。服务重启后读取该文件继续计数；跨日后首次调用重置为 0。首次部署文件不存在时从 0 开始；文件损坏或无法写入时不调用模型，返回预审卡（`UNAVAILABLE`）。此文件与事件目录一样不提交到 Git。
+- **日配额持久化**：按 `Asia/Shanghai` 自然日计数，保存在 `EVENT_DIR/llm-quota.json`，内容为 `{ "date": "YYYY-MM-DD", "used": 42 }`。每次实际调用模型前，先在进程内串行完成“读当前值 → 加 1 → 写回”，并通过临时文件加原子重命名落盘；重试也计入。缓存命中和合并到同一进行中任务的请求不重复计数。服务重启后读取该文件继续计数；跨日后首次调用重置为 0。首次部署文件不存在时从 0 开始；文件损坏或无法写入时不调用模型，返回预审卡（`UNAVAILABLE`）。此文件与事件目录一样不提交到 Git。
 - **并发释放**：模型成功、失败或超时后都在 `finally` 中释放并发名额；同一请求的重试沿用原名额。客户端超时断开但服务端模型调用尚未结束时，仍占用名额直到该调用结束。
 - **反向代理**：Fastify `trustProxy` 由 `TRUST_PROXY` 配置，默认 `false`，直接使用连接地址，忽略客户端伪造的转发头。部署在 Nginx 等反向代理后，将 `TRUST_PROXY` 设为代理服务器的准确 IP 或 CIDR（同机如 `127.0.0.1`），代理覆盖或正确追加 `X-Forwarded-For`，并限制 API 端口只能由代理访问。禁止直接设置 `trustProxy: true`。未正确配置时，全班可能被识别为同一个代理 IP。
 
@@ -778,7 +789,7 @@ P0 模式下，`manifest.textbook.chapters` 必须包含 `ch2`，可同时列出
 - 总用时 = 本地会话 `timing` 中诊断、路径规划、教学、取证、复盘各阶段累计时长之和（§7.9），不依赖上报事件；在线与离线一致。`finishedAt` 与 `startedAt` 记录起止时刻，仅供查阅。教师看板的 `avgDurationMin` 使用 `report_view.durationMs`，同一 `sessionId` 取首次上报值。路径完成度 = 已完成主线节点（含已跳过讲解的折叠节点）/ 路径节点数。
 - 按 5 类 `errorType` 统计 `{n, verdictCorrect}`：`n < 5` 只显示“答对 x / n 题”，不显示百分比；`n ≥ 5` 显示“xx%（x/n 题）”。
 - 误区标签：列出触发的标签、次数与 `advice`；列出对应错题的封面（题号 + 一句原因）。
-- 在线讲解统计：`verified / total` 与降级次数；模型 `unverified` 条目仅计入拦截统计，其内容不展示、不进入“复习依据”。
+- 在线讲解统计：统计实际模型尝试（含失败降级）的 `verified / total` 与降级次数，缓存命中单列次数、不重复计入 `verified / total`；模型 `unverified` 条目仅计入拦截统计，其内容不展示、不进入“复习依据”。
 - “薄弱类型”：`n ≥ 2` 且判断正确率最低者，并列时取证据命中率更低者；报告支持打印样式（A4 纵向），不提交任何个人信息。
 
 ## 10. 目录结构（代码落地后的目标结构）
@@ -820,6 +831,7 @@ xunzheng-xueban/
 │  │  └─ prompts/teach.system.md
 │  └─ tests/
 ├─ course-pack/ai-literacy-2027/  # manifest / chunks / graph / diagnostic / teach-cards / forensics / prepost
+├─ SOURCES.md                     # 教材切片与素材来源、版权状态
 ├─ scripts/
 │  ├─ validate-pack.mjs
 │  ├─ build-offline.mjs
@@ -909,9 +921,9 @@ P0 发布顺序为 `npm run validate:p0 && npm test && npm run build:p0 && npm r
 
 | 层 | 范围 | 通过标准 |
 |---|---|---|
-| 单元测试（Vitest） | `core/tests/`：状态迁移与非法动作、掌握度计算与关键词映射、规划（DAG、必选闭包、长度 4–5、不同诊断结果产生不同折叠路径、取证题均可到达）、计分（K=1..3 × D=1..4 边界、全选、判断错截断）、反馈优先级与禁词断言、P0/P1 复盘选题、校验器（归一化、正负样本、一致性检查）、报告（`n<5` 规则、本地计时）；`app/tests/`：存储不可用时降级内存；`server/tests/`：`/api/teach` 用假模型测 schema 校验、缓存、限流、并发、配额重启恢复、重试、降级，`/api/events` 白名单、值域、串行写入与磁盘错误，`/api/dashboard` 聚合与请求头鉴权 | 全部通过 |
+| 单元测试（Vitest） | `core/tests/`：状态迁移与非法动作、掌握度计算与关键词映射、规划（DAG、必选闭包、长度 4–5、不同诊断结果产生不同折叠路径、取证题均可到达）、计分（K=1..4、D=1..4 且 3≤K+D≤5 的合法组合边界、全选、判断错截断）、反馈优先级与禁词断言、P0/P1 复盘选题、校验器（归一化、正负样本、一致性检查）、报告（`n<5` 规则、由 `timing` 求和总用时）；`app/tests/`：存储不可用时降级内存、本地计时（页面隐藏暂停、刷新后从累计值续计）；`server/tests/`：`/api/teach` 用假模型测 schema 校验、缓存、限流、并发、配额重启恢复、重试、降级，`/api/events` 白名单、值域、串行写入与磁盘错误，`/api/dashboard` 聚合与请求头鉴权 | 全部通过 |
 | 课程包校验 | `validate-pack.mjs`（§7.10）：仅第 2 章课程包通过 `--stage=p0`；同一包 `--stage=full` 应失败；完整包通过 `full` | 0 error |
-| 校验器专项 | 30 条注入集：15 条合法变体（标点、空白、全半角、大小写）+ 15 条伪造（改数字，含 `1.5` 改为 `15`、`3/4` 改为 `34`，改否定、拼接两句、跨节点切片、编造）；另测真实引用配错误结论时的一致性检查与预审卡回退；构建期预审卡全部校验 | 伪造拦截 100%；合法变体通过 ≥95%；失败的模型内容不返回前端 |
+| 校验器专项 | 30 条注入集：15 条合法变体（标点、空白、全半角、大小写）+ 15 条伪造（改数字，含 `1.5` 改为 `15`、`15` 改为 `1.5`、`3/4` 改为 `34`、`2026-03` 改为 `202603`、`-3` 改为 `3`，改否定、拼接两句、跨节点切片、编造）；另测真实引用配错误结论时的一致性检查与预审卡回退；构建期预审卡全部校验 | 伪造拦截 100%；合法变体 15/15 通过；失败的模型内容不返回前端 |
 | 离线冒烟 | 必须在断网状态下直接双击离线 HTML，以 `file://` 打开，不能只测 `localhost`。10 项：断网打开、第 2 章全流程、刷新续做、清空、打印预览、无网络请求、1280×720 无横向滚动、360px 可完成取证、校验失败切换预审内容、降级提示；另加 1 项：模拟 `localStorage` 不可用，内存会话可完成全流程并导出 JSON | 全部通过 |
 | 工程门槛 | 对应阶段 `validate` → `test` → `build` → `build:offline`，构建后自动扫描 `dist/` 与 `dist-offline/` 密钥 | 全绿 |
 | LLM 门禁 | 第 2 章 10–15 题实测一次通过率、单次耗时 | verified ≥70%、p50 ≤8 s；否则主线默认预审卡，模型仅作可选增强 |
